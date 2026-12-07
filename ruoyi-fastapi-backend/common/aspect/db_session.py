@@ -43,6 +43,7 @@ def get_db_session_provider(source_name: str | None) -> DBSessionProvider:
     return DBSessionProvider(source_name)
 
 
+# 用于在Controller中注入数据库会话
 def DBSessionDependency(source_name: str | None = None) -> params.Depends:  # noqa: N802
     """
     数据库会话依赖。

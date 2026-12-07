@@ -9,11 +9,14 @@ from common.vo import CamelModel
 from i18n.message import I18nMessage
 
 
+# CamelModel 让接口可以使用 postCode 等驼峰字段名，Python 里仍写 post_code。
 class PostModel(CamelModel):
     """岗位信息表对应pydantic模型。"""
 
+    # 允许 Pydantic 从对象属性读取字段，例如从 SQLAlchemy 的 SysPost 实例创建 VO。
     model_config = ConfigDict(from_attributes=True)
 
+    # 新增、编辑、详情和查询共用这些字段，写入时的必填校验由 validate_fields 处理。
     post_id: int | None = Field(default=None, description='岗位ID')
     post_code: str | None = Field(default=None, description='岗位编码')
     post_name: str | None = Field(default=None, description='岗位名称')
@@ -25,6 +28,7 @@ class PostModel(CamelModel):
     update_time: ApiUtcDateTime | None = Field(default=None, description='更新时间')
     remark: str | None = Field(default=None, description='备注')
 
+    # 校验装饰器在取值时检查是否为空及长度，错误消息可按请求语言翻译。
     @NotBlank(field_name='post_code', message=I18nMessage('岗位编码不能为空', msg_key='validation.postCodeRequired'))
     @Size(
         field_name='post_code',
@@ -64,6 +68,7 @@ class PostModel(CamelModel):
         """
         return self.post_sort
 
+    # Controller 的 @ValidateFields 会调用这个方法，集中执行新增和编辑的字段校验。
     def validate_fields(self) -> None:
         """校验岗位编码、岗位名称、显示顺序。"""
         self.get_post_code()
@@ -74,6 +79,7 @@ class PostModel(CamelModel):
 class PostQueryModel(DateRangeQueryMixin, PostModel):
     """岗位管理不分页查询模型。"""
 
+    # 复用岗位字段作为查询条件，日期字段由 DateRangeQueryMixin 校验和规范化。
     begin_time: str | None = Field(default=None, description='开始时间')
     end_time: str | None = Field(default=None, description='结束时间')
 
@@ -81,6 +87,7 @@ class PostQueryModel(DateRangeQueryMixin, PostModel):
 class PostPageQueryModel(PostQueryModel):
     """岗位管理分页查询模型。"""
 
+    # 在查询条件上补充分页参数，默认取第 1 页，每页 10 条。
     page_num: int = Field(default=1, description='当前页码')
     page_size: int = Field(default=10, description='每页记录数')
 
@@ -88,4 +95,5 @@ class PostPageQueryModel(PostQueryModel):
 class DeletePostModel(CamelModel):
     """删除岗位模型。"""
 
+    # 保留 Controller 传入的路径字符串，批量删除时由 Service 按逗号拆分 ID。
     post_ids: str = Field(description='需要删除的岗位ID')

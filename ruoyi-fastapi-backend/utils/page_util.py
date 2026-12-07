@@ -12,7 +12,8 @@ _Item = TypeVar('_Item')
 _Entity = TypeVar('_Entity', bound=DeclarativeBase)
 _JoinedEntity = TypeVar('_JoinedEntity', bound=DeclarativeBase)
 _EntityPairs = list[list[dict[str, Any] | None]]
-_Rows = list[dict[str, Any] | list[dict[Any, Any]]] | list[dict[str, Any]] | _EntityPairs
+_Rows = list[dict[str, Any] | list[dict[Any, Any]]
+             ] | list[dict[str, Any]] | _EntityPairs
 
 
 class PageUtil:
@@ -99,10 +100,12 @@ class PageUtil:
     async def paginate(
         cls,
         db: AsyncSession,
+        # 类型标注中的 * 展开元组类型，允许查询结果包含任意数量的列或 ORM 对象。
         query: Select[*tuple[Any, ...]],
         page_num: int,
         page_size: int,
         is_page: bool = False,
+        # 单独的 * 表示后面的参数只能用关键字传入，例如 as_mappings=True。
         *,
         as_mappings: Literal[True],
     ) -> PageModel[dict[str, Any]] | list[dict[str, Any]]: ...
@@ -153,15 +156,22 @@ class PageUtil:
         :return: 分页对象，关闭分页时返回全部结果行
         """
         if is_page:
+            # 先对子查询计数，SELECT COUNT(*) FROM (子查询) AS subquery得到所有匹配记录的总条数，再按页码添加 OFFSET 和 LIMIT。
             total = (await db.execute(select(func.count('*')).select_from(query.subquery()))).scalar_one()
             query = query.offset((page_num - 1) * page_size).limit(page_size)
         else:
             total = None
         result = await db.execute(query)
         if as_mappings:
-            rows = [CamelCaseUtil.transform_result(dict(row)) for row in result.mappings()]
+            # 按查询中的列名或别名取值，再统一转成小驼峰字段名。
+            # 因为数据库和 Python 代码习惯用 post_name，前端接口约定用 postName
+            rows = [CamelCaseUtil.transform_result(
+                dict(row)) for row in result.mappings()]
         else:
-            rows = [CamelCaseUtil.transform_result(row[0] if len(row) == 1 else row) for row in result]
+            # 单项结果先取出该项再转换，例如 select(SysPost) 返回的岗位对象。
+            rows = [CamelCaseUtil.transform_result(
+                row[0] if len(row) == 1 else row) for row in result]
+        # total 为 None 表示关闭分页。开启分页但没有匹配记录时，total 为 0。
         if total is None:
             return rows
         return PageModel[Any](
@@ -169,6 +179,7 @@ class PageUtil:
             page_num=page_num,
             page_size=page_size,
             total=total,
+            # 向上取整得到总页数，当前页小于总页数时还有下一页。
             has_next=math.ceil(total / page_size) > page_num,
         )
 

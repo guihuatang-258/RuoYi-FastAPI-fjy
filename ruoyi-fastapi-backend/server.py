@@ -238,13 +238,21 @@ def create_app() -> FastAPI:
     APIDocsUtil.setup_docs_static_resources()
     # 初始化FastAPI对象
     app = FastAPI(
+        # 接口文档中显示的应用名称。
         title=AppConfig.app_name,
+        # 接口文档首页显示的应用简介。
         description=f'{AppConfig.app_name}接口文档',
+        # OpenAPI 文档中声明的应用接口版本。
         version=AppConfig.app_version,
+        # 在应用启动时初始化数据库、Redis 等资源，并在关闭时释放。
         lifespan=lifespan,
+        # 反向代理场景下提供 OpenAPI JSON 的路径，两种文档都关闭时禁用。
         openapi_url=APIDocsUtil.proxy_openapi_url(),
+        # 反向代理场景下 Swagger UI 的访问路径，用于查看和试调接口。
         docs_url=APIDocsUtil.proxy_docs_url(),
+        # 反向代理场景下 ReDoc 的访问路径，用于阅读接口文档。
         redoc_url=APIDocsUtil.proxy_redoc_url(),
+        # Swagger UI 执行 OAuth2 授权后接收浏览器回调的路径。
         swagger_ui_oauth2_redirect_url=APIDocsUtil.proxy_oauth2_redirect_url(),
     )
 
