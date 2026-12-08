@@ -23,6 +23,7 @@ from utils.log_util import logger
 from utils.response_util import ResponseUtil
 
 # 所有岗位接口共用 /system/post 前缀，并由 PreAuthDependency 检查登录状态。
+# 路由级依赖会先解析登录用户，列表接口的权限依赖再检查能否查看岗位列表。
 post_controller = APIRouterPro(
     prefix='/system/post', order_num=7, tags=['系统管理-岗位管理'], dependencies=[PreAuthDependency()]
 )

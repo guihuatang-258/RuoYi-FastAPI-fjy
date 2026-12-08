@@ -70,6 +70,7 @@ class PreAuthOAuth2PasswordBearer(OAuth2PasswordBearer):
         if mode == 'pre_auth' and not request.headers.get('Authorization'):
             raise AuthException(data='', message='用户未登录，请先完成登录', msg_key='auth.signInRequired')
         try:
+            # 由 FastAPI 的 OAuth2 依赖从 Authorization 请求头提取 Bearer 令牌。
             return await super().__call__(request)
         except HTTPException as exc:
             if mode == 'pre_auth':
@@ -166,6 +167,7 @@ class LoginService:
         referer = request.headers.get('referer')
         request_from_docs = bool(referer and referer.endswith(('docs', 'redoc')))
         try:
+            # 委托身份模块统一校验登录凭据，并转换为管理端使用的登录错误。
             return await CredentialAuthenticationService.authenticate_legacy(
                 request.app.state.redis,
                 query_db,
@@ -173,6 +175,7 @@ class LoginService:
                 client_ip=ClientIPUtil.get_client_ip(request),
                 skip_captcha=request_from_docs and AppConfig.app_env == 'dev',
             )
+        # 登录失败时直接抛异常
         except CredentialAuthenticationError as exc:
             logger.warning(exc.legacy_message)
             raise LoginException(data='', message=exc.legacy_message) from exc
@@ -213,6 +216,7 @@ class LoginService:
         expire = (
             TimezoneUtil.utc_now() + expires_delta if expires_delta else TimezoneUtil.utc_now() + timedelta(minutes=30)
         )
+        # exp 是 JWT 自身的过期时间，后续校验 JWT 时会用到。
         to_encode.update({'exp': expire})
         return JwtUtil.encode(to_encode)
 
@@ -220,6 +224,7 @@ class LoginService:
     async def get_current_user(
         cls,
         request: Request,
+        # FastAPI 通过两项依赖分别取得请求头里的令牌和后端创建的数据库会话。
         token: Annotated[str | None, Depends(oauth2_scheme)],
         query_db: Annotated[AsyncSession, DBSessionDependency()],
     ) -> CurrentUserModel | None:
@@ -269,6 +274,7 @@ class LoginService:
         try:
             if token.startswith('Bearer '):
                 token = token.removeprefix('Bearer ').strip()
+            # 校验 JWT 的签名和有效期，再读取签发时保存的用户 ID 和会话 ID。
             payload = JwtUtil.decode(token)
             user_id = payload.get('user_id')
             session_id = payload.get('session_id')
@@ -279,6 +285,7 @@ class LoginService:
         except (TypeError, ValueError) as e:
             logger.warning('用户token已失效，请重新登录')
             raise AuthException(data='', message='用户token已失效，请重新登录', msg_key='auth.tokenExpired') from e
+        # 按登录时相同的规则查 Redis，确认这枚令牌仍对应当前会话。
         redis = request.app.state.redis
         token_key = f'{RedisInitKeyConfig.ACCESS_TOKEN.key}:{session_id if AppConfig.app_same_time_login else authenticated_user_id}'
         redis_token = await redis.get(token_key)
@@ -286,6 +293,7 @@ class LoginService:
             logger.warning('用户token已失效，请重新登录')
             raise AuthException(data='', message='用户token已失效，请重新登录', msg_key='auth.tokenExpired')
 
+        # 令牌校验通过后，再从用户缓存或数据库取得用户和权限信息。
         current_user = await cls._get_current_user_snapshot(redis, query_db, authenticated_user_id)
         # 密码策略及过期状态在本次鉴权时计算
         current_user.app_timezone = AppConfig.app_timezone
@@ -343,6 +351,7 @@ class LoginService:
             for model in (SysUser, SysDept, SysRole, SysPost, SysMenu, SysUserRole, SysUserPost, SysRoleMenu)
         ):
             return await cls._get_current_user_from_db(query_db, user_id)
+        # 按数据库连接目标隔离缓存，避免不同数据库中相同的用户 ID 共用一份权限。
         namespace = CurrentUserCacheUtil.namespace_for_bind(bind)
         if namespace is None:
             return await cls._get_current_user_from_db(query_db, user_id)
@@ -354,6 +363,7 @@ class LoginService:
         # 查询从新的事务快照开始；不提交或回滚调用方的数据库会话
         current_user = await cls._get_current_user_from_db(query_db, user_id)
         if ticket is not None:
+            # 回填前核对读取时的缓存版本，避免把查询期间刚失效的权限写回 Redis。
             await CurrentUserCacheUtil.write(redis, namespace, user_id, current_user, ticket)
         return current_user
 
@@ -376,6 +386,7 @@ class LoginService:
         user_info = CamelCaseUtil.transform_result(basic_info)
         # 当前用户资料不返回密码哈希，密码校验单独查询数据库
         user_info.pop('password', None)
+        # 管理员角色使用全权限标记，其他用户的操作权限来自已分配菜单的 perms 字段。
         current_user = CurrentUserModel(
             permissions=['*:*:*']
             if any(role.role_id == 1 for role in roles)
@@ -449,6 +460,7 @@ class LoginService:
         :return: 当前用户路由信息对象
         """
         query_user = await UserDao.get_user_by_id(query_db, user_id=user_id)
+        # 只有目录和页面菜单会生成前端路由，按钮权限已在当前用户信息中单独返回。
         user_router_menu = sorted(
             [
                 row
@@ -458,6 +470,7 @@ class LoginService:
             key=lambda x: x.order_num,
         )
         plugin_menu_ids = await PluginRouterMetadataService.get_menu_plugin_ids(query_db, user_router_menu)
+        # 先根据 parent_id 把菜单列表组装成树，再把菜单节点转换为前端路由。
         menus = cls.__generate_menus(MenuConstant.ROOT_ID, user_router_menu)
         user_router = cls.__generate_user_router_menu(menus, plugin_menu_ids)
         return [router.model_dump(exclude_unset=True, by_alias=True) for router in user_router]
@@ -676,11 +689,13 @@ class LoginService:
         :param token: 当前请求携带的登录令牌
         :return: 退出登录结果
         """
+        # token_id 在多端登录时是会话 ID，在单端登录时是用户 ID，对应签发时的 Redis 键。
         # 原子校验令牌并删除会话，避免旧令牌退出时删除并发登录的新会话
         await request.app.state.redis.eval(
             _SESSION_LOGOUT_SCRIPT, 1, f'{RedisInitKeyConfig.ACCESS_TOKEN.key}:{token_id}', token
         )
 
+        # 即使会话已被删除，重复退出也返回成功。
         return True
 
 

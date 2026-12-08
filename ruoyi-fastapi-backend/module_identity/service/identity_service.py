@@ -138,6 +138,7 @@ class CredentialAuthenticationService:
         :return: 通过检查的用户和部门行
         :raises CredentialAuthenticationError: 使用 Legacy 中文语义分类失败
         """
+        # 先查登录 IP 黑名单，再从 Redis 查账号是否已因密码错误被锁定。
         await cls._check_ip(client_ip, redis)
         user_name = login_user.user_name
         lock_key = f'{RedisInitKeyConfig.ACCOUNT_LOCK.key}:{user_name}'
@@ -147,18 +148,23 @@ class CredentialAuthenticationService:
                 'account_locked', I18nMessage('账号已锁定，请稍后再试', msg_key='auth.accountLocked')
             )
 
+        # 按本次登录的验证码配置决定是否校验。
         if login_user.captcha_enabled and not skip_captcha:
             await cls._check_legacy_captcha(redis, login_user)
 
+        # 按用户名查询数据库，结果中的 user[0] 是用户，user[1] 是可能为空的部门。
+        # *这里就关联到DAO了
         user = await login_by_account(query_db, user_name)
         if not user:
             raise CredentialAuthenticationError(
                 'invalid_credentials', I18nMessage('用户不存在', msg_key='user.notFound')
             )
+        # 用数据库里的密码哈希校验输入。校验失败时，计数方法会抛异常结束本次登录。
         if not cls._verify(login_user.password, user[0].password):
             await cls._record_legacy_password_error(redis, user_name)
         if user[0].status == '1':
             raise CredentialAuthenticationError('user_disabled', I18nMessage('用户已停用', msg_key='auth.userDisabled'))
+        # 所有检查通过后清除密码错误计数，再把用户信息交回登录流程签发 JWT。
         await redis.delete(f'{RedisInitKeyConfig.PASSWORD_ERROR_COUNT.key}:{user_name}')
 
         return user

@@ -42,14 +42,20 @@ login_controller = APIRouterPro(order_num=1, tags=['登录模块'])
     description='用于用户登录',
     response_model=DynamicResponseModel[LoginToken] | Token,
 )
+# 登录限流按客户端 IP 计数，滚动 60 秒内最多放行 12 次请求。
 @ApiRateLimit(namespace=ApiNamespace.LOGIN, preset=ApiRateLimitPreset.ANON_AUTH_LOGIN)
+# 正常登录成功后，让用户资料、菜单路由等相关接口缓存失效，下次查询时重新加载。
 @ApiCacheEvict(namespaces=ApiGroup.LOGIN_SUCCESS_MUTATION)
+# log_type='login' 将账号、客户端 IP 和登录结果等信息送入登录日志队列。
 @Log(title='用户登录', business_type=BusinessType.OTHER, log_type='login')
 async def login(
     request: Request,
+    # FastAPI 调用表单依赖，用请求体中的字段构造 form_data。
     form_data: Annotated[CustomOAuth2PasswordRequestForm, Depends()],
+    # 数据库会话由后端依赖提供，登录校验和更新登录时间共用这个会话。
     query_db: Annotated[AsyncSession, DBSessionDependency()],
 ) -> Response:
+    # 验证码是否必填由服务端的系统配置决定。
     captcha_enabled = (
         await request.app.state.redis.get(f'{RedisInitKeyConfig.SYS_CONFIG.key}:sys.account.captchaEnabled') == 'true'
     )
@@ -61,6 +67,7 @@ async def login(
         login_info=form_data.login_info,
         captcha_enabled=captcha_enabled,
     )
+    # 凭据通过校验后，才用查到的用户信息签发 JWT。
     result = await LoginService.authenticate_user(request, query_db, user)
     access_token_expires = timedelta(minutes=JwtConfig.jwt_expire_minutes)
     session_id = str(uuid.uuid4())
@@ -74,6 +81,7 @@ async def login(
         },
         expires_delta=access_token_expires,
     )
+    # 多端登录按会话 ID 存令牌，单端登录按用户 ID 存令牌。JWT 和 Redis 各有自己的有效期。
     if AppConfig.app_same_time_login:
         await request.app.state.redis.set(
             f'{RedisInitKeyConfig.ACCESS_TOKEN.key}:{session_id}',
@@ -107,6 +115,7 @@ async def login(
 async def get_login_user_info(
     request: Request, current_user: Annotated[CurrentUserModel, CurrentUserDependency()]
 ) -> Response:
+    # FastAPI 已通过依赖校验请求令牌并取得当前用户，这里直接整理响应。
     logger.info('获取成功')
 
     return ResponseUtil.success(model_content=current_user)

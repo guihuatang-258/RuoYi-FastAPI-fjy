@@ -13,6 +13,7 @@ class PreAuth(AuthRule):
     async def __call__(
         self,
         request: Request,
+        # FastAPI 先执行这个子依赖，再把解析出的当前用户交给前置认证。
         current_user: CurrentUserModel | None = Depends(LoginService.get_current_user),
     ) -> CurrentUserModel | None:
         """
@@ -41,6 +42,7 @@ def PreAuthDependency(exclude_routes: list[ExcludeRoute] | None = None) -> param
                             methods为空列表表示所有方法
     :return: 登录认证前置校验依赖
     """
+    # 在路由上声明后，FastAPI 会在进入接口处理函数前执行前置认证。
     return params.Depends(PreAuth(exclude_routes))
 
 
@@ -50,4 +52,5 @@ def CurrentUserDependency() -> params.Depends:  # noqa: N802
 
     :return: 当前登录用户信息依赖
     """
+    # 用作接口参数的依赖时，FastAPI 把 get_current_user 的返回值填入该参数。
     return params.Depends(LoginService.get_current_user)
